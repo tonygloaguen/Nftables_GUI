@@ -44,6 +44,14 @@ du brouillon dans l’ordre. Par exemple, pour une règle HTTPS autorisée depui
 192.0.2.1, puis depuis 198.51.100.1. Adaptez la destination et les interfaces.
 Comparez les traces, car une règle antérieure peut décider du résultat.
 
+Le parcours animé montre chaque règle examinée. Le gris indique une règle
+écartée, le vert une autorisation, le rouge un blocage ou un refus et l’ambre
+un résultat indéterminé. La politique par défaut apparaît si aucune règle
+ne décide du sort du paquet. Utilisez **Pause**, **Étape suivante**,
+**Reprendre** ou **Rejouer** pour suivre le raisonnement. Si la réduction
+des animations est activée sur votre appareil, le parcours complet s’affiche
+immédiatement. Modifier un champ efface la trace précédente.
+
 La simulation locale ne transmet aucun paquet. Elle gère les adresses IPv4
 et IPv6, préfixes, listes simples, plages de ports, interfaces exactes et états.
 Un critère incertain ou une règle avancée peut donner « Indéterminé ».
