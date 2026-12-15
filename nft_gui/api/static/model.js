@@ -238,3 +238,90 @@ export function ruleAdvice(v,rule,previous,hook) {
   }
   return notes;
 }
+
+// Pure, offline simulation of one visual filter chain. An unknown match
+// must never be treated as false when it could change the decision.
+function addressBits(address) {
+  if(!address.includes(':')) return address.split('.').map(x=>Number(x).toString(2).padStart(8,'0')).join('');
+  const [left,right]=address.split('::').map(part=>part?part.split(':'):[]);
+  const groups=right ? [...left,...Array(8-left.length-right.length).fill('0'),...right] : left;
+  return groups.map(x=>parseInt(x,16).toString(2).padStart(16,'0')).join('');
+}
+
+function matchesValue(key,actual,value) {
+  if(Array.isArray(value?.set)) {
+    const results=value.set.map(item=>matchesValue(key,actual,item));
+    return results.includes(true)?true:results.includes(null)?null:false;
+  }
+  if(actual==null || actual==='' || String(value).startsWith('@')) return null;
+  if(key==='source'||key==='destination'){
+    const addr=value?.prefix?.addr??value;
+    if(typeof addr!=='string'||addr.includes('/')) return null;
+    ipValue(addr);
+    const bits=addressBits(addr), packet=addressBits(actual);
+    const length=value?.prefix?integer(value.prefix.len,'Préfixe',0,bits.length):bits.length;
+    return bits.length===packet.length && packet.startsWith(bits.slice(0,length));
+  }
+  if(key==='sport'||key==='dport'){
+    if(Array.isArray(value?.range)&&value.range.length===2){
+      const start=integer(value.range[0],'Port',0,65535);
+      return +actual<=integer(value.range[1],'Port',start,65535) && +actual>=start;
+    }
+    return +actual===integer(value,'Port',0,65535);
+  }
+  if(typeof value!=='string'||value.includes('*')) return null;
+  if(key==='protocol'&&!['tcp','udp','icmp','ipv6-icmp'].includes(value)) return null;
+  return actual===value;
+}
+
+function checkPacket(rule,packet,family){
+  const decoded=decodeRule(rule);
+  if(decoded.advanced || !['accept','drop','reject'].includes(decoded.action))
+    return ['unknown','Règle avancée ou changement de chaîne'];
+  let missing='';
+  for(const {statement} of rule.expr){
+    if(Object.keys(statement).length!==1) return ['unknown','Expression complexe'];
+    if(!statement.match) continue;
+    const {left,right}=statement.match;
+    const payload=left.payload;
+    const key=payload?({saddr:'source',daddr:'destination',sport:'sport',dport:'dport'})[payload.field]:
+      left.ct?'state':({l4proto:'protocol',iifname:'iif',oifname:'oif'})[left.meta.key];
+    const label={source:'Adresse source',destination:'Adresse destination',sport:'Port source',
+      dport:'Port destination',protocol:'Protocole',iif:'Interface d’entrée',oif:'Interface de sortie',state:'État'}[key];
+    if(!label) return ['unknown','Critère inconnu'];
+    if(payload && ['source','destination'].includes(key) && payload.protocol!==family) return ['skip','Famille IP différente'];
+    if(payload && ['sport','dport'].includes(key) && payload.protocol!==packet.protocol) return ['skip','Protocole différent'];
+    const match=matchesValue(key,packet[key],right);
+    if(match===false) return ['skip',label+' incompatible'];
+    if(match===null) missing=label+' non renseigné ou expression non prise en charge';
+  }
+  return missing?['unknown',missing]:[decoded.action,'Tous les critères correspondent'];
+}
+
+export function simulatePacket(chain,objects,packet){
+  const trace=[];
+  const finish=(verdict,reason)=>({verdict,reason,trace});
+  if(!['inet','ip','ip6'].includes(chain.family)||chain.type && chain.type!=='filter'||chain.raw_nft)
+    return finish('unknown','Seules les chaînes de filtrage IP visuelles sont prises en charge.');
+  const src=ipValue(packet.source),dst=ipValue(packet.destination);
+  if(typeof src.value!=='string'||typeof dst.value!=='string'||src.family!==dst.family||
+    (chain.family!=='inet'&&chain.family!==src.family)) throw Error('Indiquez deux adresses individuelles de même famille, compatibles avec la table.');
+  if(!['tcp','udp',src.family==='ip'?'icmp':'ipv6-icmp'].includes(packet.protocol)) throw Error('Protocole incompatible avec ces adresses.');
+  if(['tcp','udp'].includes(packet.protocol)){
+    integer(packet.dport,'Port destination',1,65535);
+    if(packet.sport) integer(packet.sport,'Port source',1,65535);
+  }
+  const normalized={...packet,source:src.value,destination:dst.value};
+  for(const rule of objects){
+    if(rule.kind!=='rule'||rule.table!==chain.table||rule.family!==chain.family||rule.chain!==chain.name) continue;
+    let result;
+    try{result=checkPacket(rule,normalized,src.family);}
+    catch{result=['unknown','Expression non prise en charge'];}
+    const [status,reason]=result;
+    trace.push({number:trace.length+1,comment:rule.comment,status,reason});
+    if(status!=='skip') return finish(status,reason);
+  }
+  if(!chain.hook) return finish('unknown','Retour à la chaîne appelante, hors simulation.');
+  if(!['accept','drop'].includes(chain.policy)) return finish('unknown','Politique non précisée.');
+  return finish(chain.policy,'Aucune correspondance. Politique par défaut de la chaîne.');
+}
