@@ -172,7 +172,88 @@ function guidedRule(){
   display();
 }
 
+function animatePacket(output,result,packet){
+  const labels={accept:'Autorisé',drop:'Bloqué',reject:'Refusé',unknown:'Indéterminé',skip:'Écartée'};
+  const steps=result.trace.map(row=>({...row,title:'Règle '+row.number+' · '+(row.comment||'Sans commentaire')}));
+  if(!steps.length||steps.at(-1).status==='skip'){
+    steps.push({title:result.verdict==='unknown'?'Fin de l’analyse':'Politique par défaut',
+      status:result.verdict,reason:result.reason});
+  }
+  const motion=window.matchMedia('(prefers-reduced-motion: reduce)');
+  const endpoint=(addr,port)=>port?(addr.includes(':')?'['+addr+']':addr)+':'+port:addr;
+  output.innerHTML=`<h3>Parcours du paquet · ${esc(packet.protocol.toUpperCase())}</h3>
+    <p class="route-address">${esc(endpoint(packet.source,packet.sport))} → ${esc(endpoint(packet.destination,packet.dport))}</p>
+    <div class="route-tools"><button type="button" class="small">Pause</button>
+    <button type="button" class="small">Étape suivante</button>
+    <button type="button" class="small">Rejouer</button><span></span></div>
+    <ol class="route-steps" tabindex="0" aria-label="Règles examinées">${steps.map(row=>
+      `<li><strong>${esc(row.title)}</strong><span>En attente</span></li>`).join('')}</ol>
+    <p class="route-result" role="status"></p>`;
+  const list=output.querySelector('ol'), rows=list.children;
+  const [toggle,next,replay]=output.querySelectorAll('button');
+  const progress=output.querySelector('.route-tools span'), verdict=output.querySelector('.route-result');
+  let count=0,timer,playing=false;
+  function stop(){
+    clearTimeout(timer);
+    playing=false;
+    toggle.textContent='Reprendre';
+  }
+  function advance(){
+    if(!output.isConnected||!$('#dialog').open||count>=steps.length) return stop();
+    if(count) rows[count-1].removeAttribute('aria-current');
+    const row=rows[count], step=steps[count++];
+    row.dataset.status=step.status;
+    row.setAttribute('aria-current','step');
+    row.querySelector('span').textContent=labels[step.status]+' · '+step.reason;
+    progress.textContent=count+' / '+steps.length;
+    const delta=row.getBoundingClientRect().bottom-list.getBoundingClientRect().bottom+10;
+    if(delta>0) list.scrollTop+=delta;
+    if(count===steps.length){
+      stop();
+      next.disabled=toggle.disabled=true;
+      toggle.textContent='Terminé';
+      verdict.dataset.status=result.verdict;
+      verdict.textContent=labels[result.verdict]+' dans cette chaîne · '+step.title;
+    }else if(playing) timer=setTimeout(advance,900);
+  }
+  function play(){
+    playing=true;
+    toggle.textContent='Pause';
+    advance();
+  }
+  function restart(){
+    stop();
+    count=0;
+    for(const row of rows){
+      delete row.dataset.status;
+      row.removeAttribute('aria-current');
+      row.querySelector('span').textContent='En attente';
+    }
+    next.disabled=toggle.disabled=false;
+    list.scrollTop=0;
+    delete verdict.dataset.status;
+    verdict.textContent='Analyse en cours';
+    play();
+  }
+  toggle.onclick=()=>playing?stop():play();
+  next.onclick=()=>{stop();advance();};
+  replay.onclick=restart;
+  output.focus();
+  if(motion.matches){
+    for(let i=0;i<steps.length;i++) advance();
+    list.scrollTop=0;
+  }else restart();
+  output.scrollIntoView({block:'nearest'});
+  return stop;
+}
+
 function packetDialog(){
+  let stop=()=>{};
+  function reset(){
+    stop();
+    $('#trace')?.replaceChildren();
+  }
+  $('#dialog').addEventListener('close',()=>stop(),{once:true});
   const c=chain();
   if(!filterChain(c)) return;
   const protocols=['tcp','udp',...(c.family==='ip6'?[]:['icmp']),...(c.family==='ip'?[]:['ipv6-icmp'])];
@@ -185,18 +266,13 @@ function packetDialog(){
     ${select('state','État de connexion',[['new','Nouvelle'],['established','Établie'],['related','Liée'],['invalid','Invalide'],['untracked','Non suivie']],'new')}
     ${field('sport','Port source','50000')}${field('dport','Port destination','22')}
     ${field('iif','Interface d’entrée',c.hook==='input'||c.hook==='forward'?'eth0':'','ex. enp3s0')}${field('oif','Interface de sortie','','ex. enp4s0')}
-    </div><section id="trace" aria-live="polite" tabindex="-1"></section>`,'Simuler',v=>{
-    $('#trace').replaceChildren();
-    const result=simulatePacket(c,S.ir.objects,v);
-    const labels={accept:'Autorisé',drop:'Bloqué',reject:'Refusé',unknown:'Indéterminé',skip:'Écartée'};
-    const output=$('#trace');
-    output.innerHTML=`<h3>${labels[result.verdict]} dans cette chaîne</h3><p>${esc(result.reason)}</p>
-      <ol>${result.trace.map(row=>`<li><strong>${labels[row.status]}</strong> · ${esc(row.comment||'Sans commentaire')} — ${esc(row.reason)}</li>`).join('')}</ol>`;
-    output.focus();
+    </div><section id="trace" tabindex="-1"></section>`,'Simuler',v=>{
+    reset();
+    stop=animatePacket($('#trace'),simulatePacket(c,S.ir.objects,v),v);
     return false;
   },'SIMULATION LOCALE');
   const fields=$('#dialog-form').elements;
-  $('#dialog-body .form-grid').oninput=()=>$('#trace').replaceChildren();
+  $('#dialog-body .form-grid').oninput=reset;
   fields.protocol.onchange=()=>{
     for(const input of [fields.sport,fields.dport]) input.disabled=!['tcp','udp'].includes(fields.protocol.value);
   };
