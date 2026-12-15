@@ -1,4 +1,4 @@
-import {services,ruleAdvice,ruleSummary,buildRule,decodeRule,portValue,ipValue,starterRuleset,parseJsonSafely} from '../nft_gui/api/static/model.js';
+import {simulatePacket,services,ruleAdvice,ruleSummary,buildRule,decodeRule,portValue,ipValue,starterRuleset,parseJsonSafely} from '../nft_gui/api/static/model.js';
 import {filterTemplates,templateValues} from '../nft_gui/api/static/templates.js';
 let count=0;
 function test(name,fn){try{fn();count++;}catch(error){throw Error(name+': '+error.message);}}
@@ -62,5 +62,51 @@ test('Unconditional verdict masks later rules',()=>{
 });
 test('Skip advanced and unrelated rules',()=>{
   equal(advice({...ssh,action:'drop'},[{expr:[{statement:{limit:{}}},{statement:{drop:null}}]},makeRule({...ssh,dport:'443'})]),'');
+});
+const base={...inputChain,hook:'input',type:'filter',policy:'drop'};
+const packet={protocol:'tcp',source:'192.0.2.1',destination:'198.51.100.2',dport:'22',sport:'51000',state:'new',iif:'eth0'};
+const runPacket=(rules,changes={},chain=base)=>simulatePacket(chain,rules,{...packet,...changes});
+test('Trace follows draft order and stops at first verdict',()=>{
+  const result=runPacket(starterRuleset(false,true).objects);
+  equal(result.trace.map(x=>x.status),['skip','skip','skip','skip','accept']);
+  equal(runPacket([makeRule({...ssh,action:'reject'}),makeRule(ssh)]).verdict,'reject');
+});
+test('Default policy and regular chain return are distinct',()=>{
+  equal(runPacket([]).verdict,'drop');
+  equal(runPacket([],{},inputChain).verdict,'unknown');
+  equal(runPacket([],{}, {...base,policy:'accept'}).verdict,'accept');
+});
+test('IPv4 prefixes and port ranges include boundaries',()=>{
+  const rules=[makeRule({...ssh,source:'192.0.2.0/25',dport:'20-22, 443'})];
+  equal(runPacket(rules,{source:'192.0.2.127'}).verdict,'accept');
+  equal(runPacket(rules,{source:'192.0.2.128'}).verdict,'drop');
+  equal(runPacket(rules,{dport:443}).verdict,'accept');
+});
+test('IPv6 compressed and expanded prefixes',()=>{
+  const rules=[makeRule({...ssh,source:'2001:0db8:0:0::/64'})];
+  const addresses={source:'2001:db8::a',destination:'::1'};
+  equal(runPacket(rules,addresses).verdict,'accept');
+  equal(runPacket(rules,{...addresses,source:'2001:db8:1::a'}).verdict,'drop');
+});
+test('Missing interface and unsupported actions stop analysis',()=>{
+  equal(runPacket([makeRule({...ssh,iif:'eth0'})],{iif:''}).verdict,'unknown');
+  equal(runPacket([makeRule({...ssh,action:'return'}),makeRule(ssh)]).verdict,'unknown');
+});
+test('Unrelated chains and tables do not affect trace',()=>{
+  const r=makeRule(ssh);
+  equal(runPacket([{...r,chain:'output'},{...r,table:'other'}]).trace,[]);
+});
+test('Established connections and ICMP',()=>{
+  const rules=starterRuleset().objects;
+  equal(runPacket(rules,{state:'established'}).verdict,'accept');
+  equal(runPacket(rules,{protocol:'icmp'}).verdict,'accept');
+  equal(runPacket(rules,{protocol:'udp'}).verdict,'drop');
+});
+test('Reject mixed families and invalid ports',()=>{
+  for(const changes of [{source:'::1'},{dport:'65536'},{destination:'192.0.2.0/24'}]){
+    let failed=false;
+    try{runPacket([],changes);}catch{failed=true;}
+    assert(failed);
+  }
 });
 console.log(`${count} frontend model tests passed`);
