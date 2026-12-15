@@ -1,4 +1,4 @@
-import {clone, parseJsonSafely, actionNames, kindNames, buildRule, decodeRule, valueText, ipValue, portValue, integer} from './model.js';
+import {services, ruleSummary, ruleAdvice, clone, parseJsonSafely, actionNames, kindNames, buildRule, decodeRule, valueText, ipValue, portValue, integer} from './model.js';
 import {filterTemplates, templateValues} from './templates.js';
 
 const $=selector=>document.querySelector(selector);
@@ -160,7 +160,10 @@ function ruleDialog(index=null) {
   const v=existing?decodeRule(existing):{action:'accept',protocol:'tcp',counter:true};
   if(v.advanced){advancedRuleDialog(existing,index);return;}
   const targets=S.ir.objects.filter(o=>o.kind==='chain'&&o.family===c.family&&o.table===c.table&&!o.hook).map(o=>o.name);
-  showDialog(existing?'Modifier la règle':'Ajouter une règle',`<p class="modal-subtitle">Chaîne <strong>${esc(c.name)}</strong> · table ${esc(c.table)} (${esc(c.family)}). Les champs vides correspondent à toutes les valeurs.</p><div class="form-grid">${select('action','Décision',Object.entries(actionNames).filter(([k])=>k!=='advanced'),v.action)}${select('protocol','Protocole',[['any','Tous les protocoles'],['tcp','TCP'],['udp','UDP'],['icmp','ICMP (IPv4)'],['ipv6-icmp','ICMPv6']],v.protocol)}${field('source','Adresse source',v.source||'','192.168.1.0/24 ou @clients',{help:'Adresse, réseau, liste séparée par des virgules ou ensemble nommé.'})}${field('destination','Adresse destination',v.destination||'','Toutes les destinations')}${field('sport','Port source',v.sport||'','Tous les ports')}${field('dport','Port destination',v.dport||'','22, 80, 443 ou 8000-8010')}${field('iif','Interface d’entrée',v.iif||'','Toutes (ex. enp3s0)')}${field('oif','Interface de sortie',v.oif||'','Toutes (ex. enp4s0)')}${field('states','États de connexion',v.states||'','established, related',{full:true})}<div class="field full" id="target-fields">${select('target','Chaîne cible',[['','Sélectionner une chaîne régulière'],...targets],v.target||'')}</div><div class="field full" id="nat-fields"><div class="form-grid">${field('natAddress','Adresse de traduction',v.natAddress||'','192.168.1.10')}${field('natPort','Port traduit (facultatif)',v.natPort||'','8080')}</div><small>Utilisez une chaîne de type NAT avec un hook compatible.</small></div><div class="form-section">Suivi et lisibilité</div>${check('counter','Compter les paquets et les octets',v.counter)}${check('log','Journaliser les paquets correspondants',v.log)}${field('logprefix','Préfixe de journalisation',v.logprefix||'','nft-gui: ',{full:true})}${field('comment','Commentaire',v.comment||'','Autoriser l’accès au serveur web',{full:true})}<div class="field full"><span>Aperçu de la règle</span><pre class="form-preview" id="rule-preview">Renseignez les critères de votre règle.</pre></div></div>`,existing?'Enregistrer la règle':'Ajouter au brouillon',async values=>{
+  showDialog(existing?'Modifier la règle':'Ajouter une règle',`<p class="modal-subtitle">Chaîne <strong>${esc(c.name)}</strong> · table ${esc(c.table)} (${esc(c.family)}). Les champs vides correspondent à toutes les valeurs.</p><div class="form-grid">
+    ${select('service','Service (remplace le protocole et le port destination)',[['','Choix manuel'],...services.map(([name,proto,port],i)=>[i,name+' · '+proto.toUpperCase()+' '+port])],'',true)}
+    <div class="field full" aria-live="polite"><strong id="rule-summary"></strong><small id="rule-advice"></small></div>
+    ${select('action','Décision',Object.entries(actionNames).filter(([k])=>k!=='advanced'),v.action)}${select('protocol','Protocole',[['any','Tous les protocoles'],['tcp','TCP'],['udp','UDP'],['icmp','ICMP (IPv4)'],['ipv6-icmp','ICMPv6']],v.protocol)}${field('source','Adresse source',v.source||'','192.168.1.0/24 ou @clients',{help:'Adresse, réseau, liste séparée par des virgules ou ensemble nommé.'})}${field('destination','Adresse destination',v.destination||'','Toutes les destinations')}${field('sport','Port source',v.sport||'','Tous les ports')}${field('dport','Port destination',v.dport||'','22, 80, 443 ou 8000-8010')}${field('iif','Interface d’entrée',v.iif||'','Toutes (ex. enp3s0)')}${field('oif','Interface de sortie',v.oif||'','Toutes (ex. enp4s0)')}${field('states','États de connexion',v.states||'','established, related',{full:true})}<div class="field full" id="target-fields">${select('target','Chaîne cible',[['','Sélectionner une chaîne régulière'],...targets],v.target||'')}</div><div class="field full" id="nat-fields"><div class="form-grid">${field('natAddress','Adresse de traduction',v.natAddress||'','192.168.1.10')}${field('natPort','Port traduit (facultatif)',v.natPort||'','8080')}</div><small>Utilisez une chaîne de type NAT avec un hook compatible.</small></div><div class="form-section">Suivi et lisibilité</div>${check('counter','Compter les paquets et les octets',v.counter)}${check('log','Journaliser les paquets correspondants',v.log)}${field('logprefix','Préfixe de journalisation',v.logprefix||'','nft-gui: ',{full:true})}${field('comment','Commentaire',v.comment||'','Autoriser l’accès au serveur web',{full:true})}<div class="field full"><span>Aperçu de la règle</span><pre class="form-preview" id="rule-preview">Renseignez les critères de votre règle.</pre></div></div>`,existing?'Enregistrer la règle':'Ajouter au brouillon',async values=>{
     const obj=buildRule(values,c,S.ir.objects,existing),next=clone(S.ir);
     if(index!==null)next.objects[index]=obj;else next.objects.push(obj);
     await api('/generate',next);changed(next);
@@ -170,8 +173,14 @@ function ruleDialog(index=null) {
 function updateRuleFields(){const action=$('#dialog-form [name="action"]')?.value;if(!action)return;$('#target-fields').hidden=!['jump','goto'].includes(action);$('#nat-fields').hidden=!['dnat','snat'].includes(action);}
 async function previewRule(){
   const node=$('#rule-preview');if(!node)return;const epoch=modalEpoch,version=++previewVersion;
+  $('#rule-summary').textContent='';
+  $('#rule-advice').textContent='';
+  node.textContent='Calcul de l’aperçu…';
   try{const values=Object.fromEntries(new FormData($('#dialog-form'))),index=$('#dialog-form').dataset.ruleIndex,old=index==='new'?null:S.ir.objects[+index],c=chain(),obj=buildRule(values,c,S.ir.objects,old),next=clone(S.ir);
     const pos=index==='new'?next.objects.length:+index;if(index==='new')next.objects.push(obj);else next.objects[pos]=obj;
+    const previous=ruleItems(c).filter(item=>item.i<pos).map(item=>item.o);
+    $('#rule-summary').textContent=ruleSummary(values);
+    $('#rule-advice').textContent=ruleAdvice(values,obj,previous,c.hook).join(' ');
     const result=await api('/generate',next);const prefix=`add rule ${c.family} ${JSON.stringify(c.table)} ${JSON.stringify(c.name)} `;
     const ordinal=next.objects.slice(0,pos).filter(o=>o.kind==='rule'&&o.family===c.family&&o.table===c.table&&o.chain===c.name).length;
     if(epoch===modalEpoch&&version===previewVersion&&node.isConnected)node.textContent=result.source.split('\n').filter(l=>l.startsWith(prefix))[ordinal]?.slice(prefix.length)||'Aperçu disponible après vérification.';
@@ -365,7 +374,20 @@ document.addEventListener('input',event=>{
     if(Date.now()-codeHistoryTime>1500){pushUndo();codeHistoryTime=Date.now();}
     S.ir={objects:[],raw_nft:event.target.value};S.source=event.target.value;S.revision++;S.validRevision=-1;S.dirty=true;saveDraft();updateChrome();
   }
-  if(event.target.closest('#dialog-form')&&$('#rule-preview')){clearTimeout(previewTimer);previewTimer=setTimeout(previewRule,250);}
+  if(event.target.closest('#dialog-form')&&$('#rule-preview')){
+    const fields=$('#dialog-form').elements;
+    const {name,value}=event.target;
+    if(name==='service' && value!==''){
+      const [,protocol,port]=services[value];
+      fields.protocol.value=protocol;
+      fields.dport.value=port;
+    }else if(name==='protocol'||name==='dport'){
+      fields.service.value='';
+    }
+    previewVersion++;
+    clearTimeout(previewTimer);
+    previewTimer=setTimeout(previewRule,250);
+  }
 });
 $('#import-file').addEventListener('change',event=>importFile(event.target.files[0]).catch(e=>notice(friendly(e))));
 $('#logout').addEventListener('click',()=>{S.token='';S.connected=false;S.ir={objects:[],raw_nft:null};S.source='';S.tx=null;renderTransaction();render();loginDialog();});
