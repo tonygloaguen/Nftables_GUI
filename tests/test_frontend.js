@@ -1,4 +1,4 @@
-import {buildRule,decodeRule,portValue,ipValue,starterRuleset,parseJsonSafely} from '../nft_gui/api/static/model.js';
+import {services,ruleAdvice,ruleSummary,buildRule,decodeRule,portValue,ipValue,starterRuleset,parseJsonSafely} from '../nft_gui/api/static/model.js';
 import {filterTemplates,templateValues} from '../nft_gui/api/static/templates.js';
 let count=0;
 function test(name,fn){try{fn();count++;}catch(error){throw Error(name+': '+error.message);}}
@@ -32,4 +32,35 @@ test('Template search ignores case and accents',()=>equal(filterTemplates(catalo
 test('Template search combines category and all words',()=>{equal(filterTemplates(catalog,'reseaux','Routage').map(t=>t.id),['routeur']);equal(filterTemplates(catalog,'SSH','Routage'),[]);});
 test('Training templates are searchable by origin',()=>equal(filterTemplates(catalog,'formation').map(t=>t.id),['routeur']));
 test('Template form only submits declared parameters and preserves empty input for validation',()=>equal(templateValues({parameters:[{key:'port',default:'22'},{key:'network',default:'192.168.1.0/24'}]},{port:'',arbitrary:'ignored'}),{port:'',network:'192.168.1.0/24'}));
+const inputChain={family:'inet',table:'filter',name:'input'};
+const ssh={protocol:'tcp',dport:'22',action:'accept'};
+const makeRule=v=>buildRule(v,inputChain,[]);
+const advice=(v,prior=[],hook='input')=>ruleAdvice(v,makeRule(v),prior,hook).join(' ');
+test('All service shortcuts build valid visual rules',()=>{
+  for(const [,protocol,dport] of services){
+    const decoded=decodeRule(makeRule({...ssh,protocol,dport}));
+    equal([decoded.protocol,String(decoded.dport)],[protocol,dport]);
+  }
+});
+test('Summary distinguishes source and destination ports',()=>{
+  const text=ruleSummary({...ssh,sport:'1234',source:'192.0.2.1'});
+  assert(text.includes('192.0.2.1, port source 1234')&&text.includes('port destination 22'));
+});
+test('Scope reminder is contextual',()=>{
+  assert(advice(ssh).includes('source'));
+  equal(advice({...ssh,source:'192.0.2.0/24'}),'');
+  equal(advice(ssh,[],'output'),'');
+  equal(advice({...ssh,states:'related, established'}),'');
+});
+test('Identical conditions distinguish duplicates from conflicting decisions',()=>{
+  const prior=[makeRule({...ssh,counter:true})];
+  assert(advice(ssh,prior).includes('doublon'));
+  assert(advice({...ssh,action:'drop'},prior).includes('prioritaire'));
+});
+test('Unconditional verdict masks later rules',()=>{
+  assert(advice(ssh,[makeRule({protocol:'any',action:'drop'})]).includes('inatteignables'));
+});
+test('Skip advanced and unrelated rules',()=>{
+  equal(advice({...ssh,action:'drop'},[{expr:[{statement:{limit:{}}},{statement:{drop:null}}]},makeRule({...ssh,dport:'443'})]),'');
+});
 console.log(`${count} frontend model tests passed`);
