@@ -181,3 +181,60 @@ export function starterRuleset(web=false, ssh=false) {
   if(ssh) add({protocol:'tcp',dport:'22',comment:'Administration SSH'});
   return {objects,raw_nft:null};
 }
+
+// A shortcut only fills the transport and destination port.
+export const services = [
+  ['SSH','tcp','22'], ['HTTP','tcp','80'], ['HTTPS','tcp','443'],
+  ['Cockpit','tcp','9090'], ['DNS','udp','53'], ['DNS','tcp','53'],
+  ['NTP','udp','123'], ['SMB','tcp','445'], ['RDP','tcp','3389']
+];
+
+export function ruleSummary(v) {
+  const part=(name,value)=>value?.trim() ? ', '+name+' '+value.trim() : '';
+  let decision=actionNames[v.action];
+  if(['jump','goto'].includes(v.action)) decision+=' '+v.target;
+  if(['snat','dnat'].includes(v.action)) decision+=' vers '+v.natAddress+part('port traduit',v.natPort);
+  const transport=v.protocol==='any'?'tous les protocoles':v.protocol.toUpperCase();
+  return decision+' · '+transport+' · de '+(v.source?.trim()||'toute source')+
+    part('port source',v.sport)+' vers '+(v.destination?.trim()||'toute destination')+
+    part('port destination',v.dport)+part('entrée',v.iif)+part('sortie',v.oif)+part('états',v.states)+'.';
+}
+
+// Conservative comparison within a single chain. Never infer the final packet verdict.
+function signature(rule) {
+  if(rule.raw_nft || !Array.isArray(rule.expr)) return null;
+  const statements=rule.expr.map(e=>e?.statement);
+  const verdict=statements.pop();
+  if(!verdict || Object.keys(verdict).length!==1) return null;
+  const action=Object.keys(verdict)[0];
+  if(!['accept','drop','reject'].includes(action)) return null;
+  if(statements.some(s=>!s || Object.keys(s).length!==1 ||
+      !['match','counter','log'].includes(Object.keys(s)[0]))) return null;
+  return {action,criteria:JSON.stringify(statements.filter(s=>s.match))};
+}
+
+export function ruleAdvice(v,rule,previous,hook) {
+  const notes=[];
+  if(v.action==='accept' && hook==='input' && !v.iif?.trim() &&
+     ['', '0.0.0.0/0','::/0'].includes(v.source?.trim()||'') &&
+     (!v.states?.trim() || v.states.split(',').some(s=>s.trim()==='new'))) {
+    notes.push('Aucune restriction de source dans la famille visée. Pour un accès privé, précisez une adresse ou un réseau source.');
+  }
+  const current=signature(rule);
+  for(const [i,prior] of previous.entries()) {
+    const earlier=signature(prior);
+    if(!earlier) continue;
+    const label='Règle n° '+(i+1)+' · ';
+    if(current && earlier.criteria===current.criteria) {
+      notes.push(label+(earlier.action===current.action
+        ? 'mêmes critères et même décision. Vérifiez ce doublon potentiel.'
+        : 'mêmes critères et décision différente. La règle précédente est prioritaire.'));
+      break;
+    }
+    if(earlier.criteria==='[]') {
+      notes.push(label+'décision sans condition. Les règles suivantes de cette chaîne sont inatteignables.');
+      break;
+    }
+  }
+  return notes;
+}
