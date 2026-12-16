@@ -25,6 +25,41 @@ le pare-feu. Ouvrir ensuite <http://127.0.0.1:8420>.
 
 ## Utiliser l'interface
 
+### Choisir son mode et simuler un paquet
+
+Dans la vue des règles, le mode **Expert** est sélectionné au premier lancement.
+Le navigateur mémorise le dernier choix si le stockage local est disponible.
+Changer de mode conserve le brouillon.
+
+En mode **Débutant**, partez d’un modèle si votre brouillon est vide.
+Sélectionnez une chaîne de filtrage IP et ouvrez **Assistant pas à pas**.
+Choisissez la décision, le service ou un port TCP/UDP personnalisé, la source,
+la destination et la journalisation. Relisez le résumé avant d’ajouter la règle
+en fin de chaîne. Les champs d’adresse vides correspondent à toute adresse
+compatible. L’édition d’une règle existante conserve le formulaire complet.
+
+Dans les deux modes, **Simuler un paquet** parcourt la chaîne sélectionnée
+du brouillon dans l’ordre. Par exemple, pour une règle HTTPS autorisée depuis
+192.0.2.0/24, essayez une nouvelle connexion TCP vers le port 443 depuis
+192.0.2.1, puis depuis 198.51.100.1. Adaptez la destination et les interfaces.
+Comparez les traces, car une règle antérieure peut décider du résultat.
+
+Le parcours animé montre chaque règle examinée. Le gris indique une règle
+écartée, le vert une autorisation, le rouge un blocage ou un refus et l’ambre
+un résultat indéterminé. La politique par défaut apparaît si aucune règle
+ne décide du sort du paquet. Utilisez **Pause**, **Étape suivante**,
+**Reprendre** ou **Rejouer** pour suivre le raisonnement. Si la réduction
+des animations est activée sur votre appareil, le parcours complet s’affiche
+immédiatement. Modifier un champ efface la trace précédente.
+
+La simulation locale ne transmet aucun paquet. Elle gère les adresses IPv4
+et IPv6, préfixes, listes simples, plages de ports, interfaces exactes et états.
+Un critère incertain ou une règle avancée peut donner « Indéterminé ».
+La trace ne suit ni les sauts de chaîne ni les autres hooks, le NAT ou le
+routage. Elle ne garantit pas la connectivité et ne remplace pas **Vérifier**.
+
+### Fonctions de l’éditeur
+
 1. **Modèles expliqués** : catalogue de 31 configurations avec recherche et
    catégories (poste, SSH, web, DNS/DHCP/NTP, bases de données, partages,
    supervision, VPN, routage/NAT, VLAN, filtrage sortant, blocage et journaux).
@@ -87,6 +122,13 @@ terminal, puis relancer `.venv/bin/python -m nft_gui` et actualiser la page.
 mode fichier. Si les espaces de noms utilisateur sont désactivés, la validation
 échoue explicitement et le fichier reste inchangé. Il n'existe pas de validation
 fictive activée automatiquement quand `nft` ou les permissions manquent.
+
+En mode fichier, si `unshare` signale un refus de permission pendant la
+vérification d’un brouillon visuel, la fenêtre propose une copie non vérifiée.
+Relisez votre propre fichier de confiance. Depuis le dossier de téléchargement,
+adaptez le nom si nécessaire et lancez `sudo unshare --net nft -c -f ./brouillon-non-verifie.nft`.
+Ce contrôle externe ne valide pas le brouillon dans l’application et ne débloque
+pas l’application des règles. Ne lancez pas le serveur web avec sudo.
 
 ## Configuration
 

@@ -1,4 +1,4 @@
-import {clone, parseJsonSafely, actionNames, kindNames, buildRule, decodeRule, valueText, ipValue, portValue, integer} from './model.js';
+import {simulatePacket, services, ruleSummary, ruleAdvice, clone, parseJsonSafely, actionNames, kindNames, buildRule, decodeRule, valueText, ipValue, portValue, integer} from './model.js';
 import {filterTemplates, templateValues} from './templates.js';
 
 const $=selector=>document.querySelector(selector);
@@ -87,7 +87,7 @@ function showDialog(title,body,submitText,handler,eyebrow='BROUILLON') {
 function confirmDialog(title,message,handler,submit='Confirmer') {showDialog(title,`<p>${esc(message)}</p>`,submit,handler);}
 $('#dialog-form').addEventListener('submit',async e=>{
   e.preventDefault();const epoch=modalEpoch;const values=Object.fromEntries(new FormData(e.currentTarget));$('#dialog-submit').disabled=true;$('#dialog-error').hidden=true;
-  try{await submitModal?.(values);if(epoch===modalEpoch)$('#dialog').close();}
+  try{const close=await submitModal?.(values);if(close!==false&&epoch===modalEpoch)$('#dialog').close();}
   catch(error){$('#dialog-error').textContent=friendly(error);$('#dialog-error').hidden=false;}
   finally{if(epoch===modalEpoch)$('#dialog-submit').disabled=false;}
 });
@@ -96,8 +96,190 @@ function ruleRow({o,i},order,total) {
   const v=decodeRule(o);const action=v.advanced?'advanced':v.action;
   return `<tr><td class="rule-order">${String(order+1).padStart(2,'0')}</td><td><span class="tag ${esc(action)}">${esc(actionNames[action]||action)}</span><span class="subtext">${esc(o.comment||'Sans commentaire')}</span></td><td>${v.advanced?'Avancée':esc(v.protocol==='any'?'Tous':v.protocol.toUpperCase())}</td><td><span class="rule-label">${esc(v.source||'Toutes')}</span><span class="subtext">${esc(v.iif?'Entrée : '+v.iif:'Toutes interfaces')}</span></td><td><span class="rule-label">${esc(v.destination||'Toutes')}</span><span class="subtext">${esc(v.dport?'Ports '+v.dport:v.oif?'Sortie : '+v.oif:'Tous ports')}</span></td><td><div class="row-tools"><button data-action="move-rule" data-index="${i}" data-direction="-1" ${order===0?'disabled':''} title="Monter la règle" aria-label="Monter la règle">↑</button><button data-action="move-rule" data-index="${i}" data-direction="1" ${order===total-1?'disabled':''} title="Descendre la règle" aria-label="Descendre la règle">↓</button><button data-action="edit-rule" data-index="${i}" title="Modifier la règle" aria-label="Modifier la règle">✎</button><button data-action="copy-rule" data-index="${i}" title="Dupliquer la règle" aria-label="Dupliquer la règle">⧉</button><button data-action="delete-rule" data-index="${i}" title="Supprimer la règle" aria-label="Supprimer la règle">×</button></div></td></tr>`;
 }
+let beginner=false;
+try {beginner=localStorage.getItem('nft-gui-mode')==='beginner';} catch {}
+function filterChain(c){
+  return c && ['inet','ip','ip6'].includes(c.family) && (!c.type||c.type==='filter') && !c.raw_nft;
+}
+function modeBar(){
+  const c=chain(),ready=filterChain(c)&&S.ir.raw_nft==null;
+  const message=!beginner?'Formulaire complet et réglages avancés.':
+    ready?'Ajoutez une règle guidée, puis testez le brouillon avant de le vérifier.':
+    'Choisissez un modèle ou sélectionnez une chaîne de filtrage IP pour démarrer.';
+  return `<section class="card"><div class="card-body"><div class="actions">
+    ${['Débutant','Expert'].map((label,i)=>`<button data-action="mode-${i}" aria-pressed="${beginner===(i===0)}" class="${beginner===(i===0)?'primary':''}">${label}</button>`).join('')}
+    <button data-action="simulate" ${ready?'':'disabled'}>Simuler un paquet</button></div>
+    <p class="modal-subtitle">${message}</p></div></section>`;
+}
+
+function guidedRule(){
+  const c=chain();
+  if(!filterChain(c)) throw Error('Sélectionnez une chaîne de filtrage IP ou passez en mode expert.');
+  const titles=['Quelle décision prendre ?','Quel service ?','Depuis quelle adresse ?','Vers quelle adresse ?','Souhaitez-vous un journal ?','Relire la règle'];
+  const choices=services.map(([name,proto,port],i)=>[String(i),name+' · '+proto.toUpperCase()+' '+port]);
+  const steps=[
+    select('decision','Décision',[['accept','Autoriser'],['drop','Bloquer sans réponse'],['reject','Refuser avec une réponse']],'accept',true),
+    select('preset','Service',[['','Choisir un service'],...choices,['custom','Port personnalisé']],'',true)+
+      `<div id="custom-port" class="field full" hidden>${select('transport','Protocole',['tcp','udp'],'tcp')}${field('port','Port destination','','8443')}</div>`,
+    field('origin','Source','','192.168.1.0/24',{full:true,help:'Une adresse ou un réseau. Laissez vide pour toute source.'}),
+    field('dest','Destination','','192.168.1.10',{full:true,help:'Laissez vide pour toute destination de cette chaîne.'}),
+    check('logging','Journaliser chaque paquet correspondant')+'<p>Le comptage est activé. La journalisation peut produire beaucoup de messages.</p>',
+    '<div class="field full"><strong id="guide-summary"></strong><p id="guide-notes"></p><small>La règle sera ajoutée en fin de chaîne. Le pare-feu actif reste inchangé.</small></div>'
+  ];
+  let step=0;
+  function values(v){
+    const custom=v.preset==='custom';
+    if(!custom&&!v.preset) throw Error('Choisissez un service.');
+    const [name,protocol,dport]=custom?['Port personnalisé',v.transport,String(integer(v.port,'Port',1,65535))]:services[v.preset];
+    return {action:v.decision,protocol,dport,source:v.origin.trim(),destination:v.dest.trim(),
+      log:!!v.logging,counter:true,comment:name+' · '+actionNames[v.decision]};
+  }
+  function display(){
+    steps.forEach((_,i)=>$('#guide-'+i).hidden=i!==step);
+    $('#guide-back').hidden=step===0;
+    $('#dialog-title').textContent=titles[step];
+    $('#dialog-eyebrow').textContent='ÉTAPE '+(step+1)+' / '+steps.length;
+    $('#dialog-submit').textContent=step===5?'Ajouter au brouillon':'Suivant';
+    $('#dialog-error').hidden=true;
+    $('#guide-'+step).querySelector('select,input')?.focus();
+  }
+  showDialog(titles[0],`<p>Table ${esc(c.table)} · chaîne ${esc(c.name)} · ${esc(c.hook||'régulière')}</p>
+    ${steps.map((html,i)=>`<div id="guide-${i}"><div class="form-grid">${html}</div></div>`).join('')}
+    <button id="guide-back" type="button">Précédent</button>`,'Suivant',async v=>{
+    if(step>0){
+      const params=values(v);
+      if(step<3) params.destination='';
+      if(step<2) params.source='';
+      const rule=buildRule(params,c,S.ir.objects);
+      if(step===5){
+        const next=clone(S.ir);
+        next.objects.push(rule);
+        await api('/generate',next);
+        changed(next);
+        return;
+      }
+      if(step===4){
+        $('#guide-summary').textContent=ruleSummary(params)+(params.log?' Journalisation activée.':' Sans journalisation.');
+        $('#guide-notes').textContent=ruleAdvice(params,rule,ruleItems(c).map(item=>item.o),c.hook).join(' ');
+      }
+    }
+    step++;
+    display();
+    return false;
+  });
+  $('#guide-back').onclick=()=>{if(step>0 && !$('#dialog-submit').disabled){step--;display();}};
+  $('#dialog-form [name="preset"]').onchange=e=>$('#custom-port').hidden=e.target.value!=='custom';
+  display();
+}
+
+function animatePacket(output,result,packet){
+  const labels={accept:'Autorisé',drop:'Bloqué',reject:'Refusé',unknown:'Indéterminé',skip:'Écartée'};
+  const steps=result.trace.map(row=>({...row,title:'Règle '+row.number+' · '+(row.comment||'Sans commentaire')}));
+  if(!steps.length||steps.at(-1).status==='skip'){
+    steps.push({title:result.verdict==='unknown'?'Fin de l’analyse':'Politique par défaut',
+      status:result.verdict,reason:result.reason});
+  }
+  const motion=window.matchMedia('(prefers-reduced-motion: reduce)');
+  const endpoint=(addr,port)=>port?(addr.includes(':')?'['+addr+']':addr)+':'+port:addr;
+  output.innerHTML=`<h3>Parcours du paquet · ${esc(packet.protocol.toUpperCase())}</h3>
+    <p class="route-address">${esc(endpoint(packet.source,packet.sport))} → ${esc(endpoint(packet.destination,packet.dport))}</p>
+    <div class="route-tools"><button type="button" class="small">Pause</button>
+    <button type="button" class="small">Étape suivante</button>
+    <button type="button" class="small">Rejouer</button><span></span></div>
+    <ol class="route-steps" tabindex="0" aria-label="Règles examinées">${steps.map(row=>
+      `<li><strong>${esc(row.title)}</strong><span>En attente</span></li>`).join('')}</ol>
+    <p class="route-result" role="status"></p>`;
+  const list=output.querySelector('ol'), rows=list.children;
+  const [toggle,next,replay]=output.querySelectorAll('button');
+  const progress=output.querySelector('.route-tools span'), verdict=output.querySelector('.route-result');
+  let count=0,timer,playing=false;
+  function stop(){
+    clearTimeout(timer);
+    playing=false;
+    toggle.textContent='Reprendre';
+  }
+  function advance(){
+    if(!output.isConnected||!$('#dialog').open||count>=steps.length) return stop();
+    if(count) rows[count-1].removeAttribute('aria-current');
+    const row=rows[count], step=steps[count++];
+    row.dataset.status=step.status;
+    row.setAttribute('aria-current','step');
+    row.querySelector('span').textContent=labels[step.status]+' · '+step.reason;
+    progress.textContent=count+' / '+steps.length;
+    const delta=row.getBoundingClientRect().bottom-list.getBoundingClientRect().bottom+10;
+    if(delta>0) list.scrollTop+=delta;
+    if(count===steps.length){
+      stop();
+      next.disabled=toggle.disabled=true;
+      toggle.textContent='Terminé';
+      verdict.dataset.status=result.verdict;
+      verdict.textContent=labels[result.verdict]+' dans cette chaîne · '+step.title;
+    }else if(playing) timer=setTimeout(advance,900);
+  }
+  function play(){
+    playing=true;
+    toggle.textContent='Pause';
+    advance();
+  }
+  function restart(){
+    stop();
+    count=0;
+    for(const row of rows){
+      delete row.dataset.status;
+      row.removeAttribute('aria-current');
+      row.querySelector('span').textContent='En attente';
+    }
+    next.disabled=toggle.disabled=false;
+    list.scrollTop=0;
+    delete verdict.dataset.status;
+    verdict.textContent='Analyse en cours';
+    play();
+  }
+  toggle.onclick=()=>playing?stop():play();
+  next.onclick=()=>{stop();advance();};
+  replay.onclick=restart;
+  output.focus();
+  if(motion.matches){
+    for(let i=0;i<steps.length;i++) advance();
+    list.scrollTop=0;
+  }else restart();
+  output.scrollIntoView({block:'nearest'});
+  return stop;
+}
+
+function packetDialog(){
+  let stop=()=>{};
+  function reset(){
+    stop();
+    $('#trace')?.replaceChildren();
+  }
+  $('#dialog').addEventListener('close',()=>stop(),{once:true});
+  const c=chain();
+  if(!filterChain(c)) return;
+  const protocols=['tcp','udp',...(c.family==='ip6'?[]:['icmp']),...(c.family==='ip'?[]:['ipv6-icmp'])];
+  const v6=c.family==='ip6';
+  showDialog('Simuler un paquet',`<p>Table ${esc(c.table)} · chaîne ${esc(c.name)}. Adaptez les valeurs d’exemple à votre réseau. Analyse locale du brouillon, sans trafic réel. Les autres chaînes, le routage et le NAT ne sont pas simulés.</p>
+    <div class="form-grid">
+    ${field('source','IP source',v6?'2001:db8::1':'192.0.2.1')}
+    ${field('destination','IP destination',v6?'2001:db8::2':'192.0.2.2')}
+    ${select('protocol','Protocole',protocols,'tcp')}
+    ${select('state','État de connexion',[['new','Nouvelle'],['established','Établie'],['related','Liée'],['invalid','Invalide'],['untracked','Non suivie']],'new')}
+    ${field('sport','Port source','50000')}${field('dport','Port destination','22')}
+    ${field('iif','Interface d’entrée',c.hook==='input'||c.hook==='forward'?'eth0':'','ex. enp3s0')}${field('oif','Interface de sortie','','ex. enp4s0')}
+    </div><section id="trace" tabindex="-1"></section>`,'Simuler',v=>{
+    reset();
+    stop=animatePacket($('#trace'),simulatePacket(c,S.ir.objects,v),v);
+    return false;
+  },'SIMULATION LOCALE');
+  const fields=$('#dialog-form').elements;
+  $('#dialog-body .form-grid').oninput=reset;
+  fields.protocol.onchange=()=>{
+    for(const input of [fields.sport,fields.dport]) input.disabled=!['tcp','udp'].includes(fields.protocol.value);
+  };
+}
+
 function rulesView() {
-  const title=`<div class="page-title"><div><h1>Construire vos règles</h1><p>Un formulaire pour définir le trafic autorisé, bloqué ou traduit.</p></div><div class="actions"><button data-action="template">Partir d’un modèle</button><button class="primary" data-action="add-rule" ${!chain()?'disabled':''}>+ Ajouter une règle</button></div></div>`;
+  const title=modeBar()+`<div class="page-title"><div><h1>Construire vos règles</h1><p>${beginner?'Choisissez la chaîne selon le trajet du paquet. Input reçoit, output envoie et forward fait transiter. Pour modifier la structure, passez en mode expert.':'Un formulaire pour définir le trafic autorisé, bloqué ou traduit.'}</p></div><div class="actions"><button data-action="template">Partir d’un modèle</button><button class="primary" data-action="add-rule" ${!chain()||S.ir.raw_nft!=null||(beginner&&!filterChain(chain()))?'disabled':''}>${beginner?'Assistant pas à pas':'+ Ajouter une règle'}</button></div></div>`;
   if(S.ir.raw_nft!==null&&S.ir.raw_nft!==undefined) return title+`<div class="card empty"><div class="empty-symbol">⌘</div><h2>Cette configuration est conservée en mode code</h2><p>Elle contient du texte ou des constructions que l’éditeur visuel ne sait pas convertir sans perte. Vous pouvez la modifier, la vérifier et l’appliquer dans l’éditeur de code.</p><div class="actions"><button data-view="code" class="primary">Ouvrir l’éditeur de code</button><button data-action="new">Créer un nouveau brouillon</button></div></div>`;
   const t=table(),c=chain(),tables=S.ir.objects.filter(o=>o.kind==='table');
   if(!t) return title+`<div class="card empty"><div class="empty-symbol">▤</div><h2>Votre première configuration commence ici</h2><p>Choisissez un modèle expliqué pour votre usage ou créez votre première table. Vous pourrez ajuster chaque règle avant de l’appliquer.</p><div class="actions"><button class="primary" data-action="template">Choisir un modèle</button><button data-action="add-table">Créer une table</button></div></div>`;
@@ -112,7 +294,13 @@ function codeView() {return `<div class="page-title"><div><h1>Éditeur de code</
 function helpView(){return `<div class="page-title"><div><h1>Du brouillon au pare-feu</h1><p>Quatre étapes, avec un retour arrière prévu dès le départ.</p></div></div><div class="steps"><article class="card card-body"><h2>Organiser</h2><p>Une table regroupe votre configuration. Une chaîne choisit le trafic traité : <strong>input</strong> pour ce qui arrive sur la machine, <strong>output</strong> pour ce qui en sort, <strong>forward</strong> pour ce qui la traverse.</p><button data-action="template">Choisir un modèle</button></article><article class="card card-body"><h2>Définir les règles</h2><p>Choisissez une action et des critères : protocole, adresses, ports ou interfaces. Laissez un critère vide pour accepter toutes ses valeurs. Réordonnez les règles selon leur priorité.</p><button data-view="rules">Ouvrir les règles</button></article><article class="card card-body"><h2>Vérifier</h2><p>Le bouton de vérification transmet la configuration à nftables sans l’appliquer. Les erreurs sont affichées avec leurs lignes et colonnes lorsqu’elles sont disponibles.</p></article><article class="card card-body"><h2>Appliquer et confirmer</h2><p>Une sauvegarde précède chaque application. Vérifiez votre connexion, puis confirmez avant la fin du compte à rebours. Sans confirmation, le serveur tente de restaurer l’état précédent.</p></article></div><div class="info-panel section-spacer" hidden></div><p class="help-note">Le mode fichier utilise un espace réseau isolé pour la vérification. S’il n’est pas autorisé sur votre système, la validation est bloquée et une erreur explicite s’affiche. Les modifications remplacent l’ensemble du ruleset, y compris en mode réel.</p><div class="actions"><button data-action="new">Nouveau brouillon vide</button><a href="/docs" target="_blank" rel="noopener">Documentation de l’API</a></div>`;}
 function render() {
   updateChrome();if(!S.connected){$('#view').innerHTML='<div class="card empty"><h1>Connexion au serveur</h1><p>Connectez-vous pour charger votre configuration.</p><button class="primary" data-action="connect">Se connecter / réessayer</button></div>';return;}
-  if(S.view==='rules'){$('#view').innerHTML=rulesView();refreshPreview();}
+  if(S.view==='rules'){
+    $('#view').innerHTML=rulesView();
+    if(beginner){
+      for(const node of document.querySelectorAll('#view .table-tools, #view .structure-footer, #view [data-action="edit-chain"], #view [data-action="delete-chain"]')) node.hidden=true;
+    }
+    refreshPreview();
+  }
   if(S.view==='objects')$('#view').innerHTML=objectsView();
   if(S.view==='code'){$('#view').innerHTML=codeView();if(S.ir.raw_nft==null&&!S.source)source().then(v=>{if(S.view==='code')$('#code-editor').value=v;}).catch(e=>notice(friendly(e)));}
   if(S.view==='help')$('#view').innerHTML=helpView();
@@ -160,7 +348,10 @@ function ruleDialog(index=null) {
   const v=existing?decodeRule(existing):{action:'accept',protocol:'tcp',counter:true};
   if(v.advanced){advancedRuleDialog(existing,index);return;}
   const targets=S.ir.objects.filter(o=>o.kind==='chain'&&o.family===c.family&&o.table===c.table&&!o.hook).map(o=>o.name);
-  showDialog(existing?'Modifier la règle':'Ajouter une règle',`<p class="modal-subtitle">Chaîne <strong>${esc(c.name)}</strong> · table ${esc(c.table)} (${esc(c.family)}). Les champs vides correspondent à toutes les valeurs.</p><div class="form-grid">${select('action','Décision',Object.entries(actionNames).filter(([k])=>k!=='advanced'),v.action)}${select('protocol','Protocole',[['any','Tous les protocoles'],['tcp','TCP'],['udp','UDP'],['icmp','ICMP (IPv4)'],['ipv6-icmp','ICMPv6']],v.protocol)}${field('source','Adresse source',v.source||'','192.168.1.0/24 ou @clients',{help:'Adresse, réseau, liste séparée par des virgules ou ensemble nommé.'})}${field('destination','Adresse destination',v.destination||'','Toutes les destinations')}${field('sport','Port source',v.sport||'','Tous les ports')}${field('dport','Port destination',v.dport||'','22, 80, 443 ou 8000-8010')}${field('iif','Interface d’entrée',v.iif||'','Toutes (ex. enp3s0)')}${field('oif','Interface de sortie',v.oif||'','Toutes (ex. enp4s0)')}${field('states','États de connexion',v.states||'','established, related',{full:true})}<div class="field full" id="target-fields">${select('target','Chaîne cible',[['','Sélectionner une chaîne régulière'],...targets],v.target||'')}</div><div class="field full" id="nat-fields"><div class="form-grid">${field('natAddress','Adresse de traduction',v.natAddress||'','192.168.1.10')}${field('natPort','Port traduit (facultatif)',v.natPort||'','8080')}</div><small>Utilisez une chaîne de type NAT avec un hook compatible.</small></div><div class="form-section">Suivi et lisibilité</div>${check('counter','Compter les paquets et les octets',v.counter)}${check('log','Journaliser les paquets correspondants',v.log)}${field('logprefix','Préfixe de journalisation',v.logprefix||'','nft-gui: ',{full:true})}${field('comment','Commentaire',v.comment||'','Autoriser l’accès au serveur web',{full:true})}<div class="field full"><span>Aperçu de la règle</span><pre class="form-preview" id="rule-preview">Renseignez les critères de votre règle.</pre></div></div>`,existing?'Enregistrer la règle':'Ajouter au brouillon',async values=>{
+  showDialog(existing?'Modifier la règle':'Ajouter une règle',`<p class="modal-subtitle">Chaîne <strong>${esc(c.name)}</strong> · table ${esc(c.table)} (${esc(c.family)}). Les champs vides correspondent à toutes les valeurs.</p><div class="form-grid">
+    ${select('service','Service (remplace le protocole et le port destination)',[['','Choix manuel'],...services.map(([name,proto,port],i)=>[i,name+' · '+proto.toUpperCase()+' '+port])],'',true)}
+    <div class="field full" aria-live="polite"><strong id="rule-summary"></strong><small id="rule-advice"></small></div>
+    ${select('action','Décision',Object.entries(actionNames).filter(([k])=>k!=='advanced'),v.action)}${select('protocol','Protocole',[['any','Tous les protocoles'],['tcp','TCP'],['udp','UDP'],['icmp','ICMP (IPv4)'],['ipv6-icmp','ICMPv6']],v.protocol)}${field('source','Adresse source',v.source||'','192.168.1.0/24 ou @clients',{help:'Adresse, réseau, liste séparée par des virgules ou ensemble nommé.'})}${field('destination','Adresse destination',v.destination||'','Toutes les destinations')}${field('sport','Port source',v.sport||'','Tous les ports')}${field('dport','Port destination',v.dport||'','22, 80, 443 ou 8000-8010')}${field('iif','Interface d’entrée',v.iif||'','Toutes (ex. enp3s0)')}${field('oif','Interface de sortie',v.oif||'','Toutes (ex. enp4s0)')}${field('states','États de connexion',v.states||'','established, related',{full:true})}<div class="field full" id="target-fields">${select('target','Chaîne cible',[['','Sélectionner une chaîne régulière'],...targets],v.target||'')}</div><div class="field full" id="nat-fields"><div class="form-grid">${field('natAddress','Adresse de traduction',v.natAddress||'','192.168.1.10')}${field('natPort','Port traduit (facultatif)',v.natPort||'','8080')}</div><small>Utilisez une chaîne de type NAT avec un hook compatible.</small></div><div class="form-section">Suivi et lisibilité</div>${check('counter','Compter les paquets et les octets',v.counter)}${check('log','Journaliser les paquets correspondants',v.log)}${field('logprefix','Préfixe de journalisation',v.logprefix||'','nft-gui: ',{full:true})}${field('comment','Commentaire',v.comment||'','Autoriser l’accès au serveur web',{full:true})}<div class="field full"><span>Aperçu de la règle</span><pre class="form-preview" id="rule-preview">Renseignez les critères de votre règle.</pre></div></div>`,existing?'Enregistrer la règle':'Ajouter au brouillon',async values=>{
     const obj=buildRule(values,c,S.ir.objects,existing),next=clone(S.ir);
     if(index!==null)next.objects[index]=obj;else next.objects.push(obj);
     await api('/generate',next);changed(next);
@@ -170,8 +361,14 @@ function ruleDialog(index=null) {
 function updateRuleFields(){const action=$('#dialog-form [name="action"]')?.value;if(!action)return;$('#target-fields').hidden=!['jump','goto'].includes(action);$('#nat-fields').hidden=!['dnat','snat'].includes(action);}
 async function previewRule(){
   const node=$('#rule-preview');if(!node)return;const epoch=modalEpoch,version=++previewVersion;
+  $('#rule-summary').textContent='';
+  $('#rule-advice').textContent='';
+  node.textContent='Calcul de l’aperçu…';
   try{const values=Object.fromEntries(new FormData($('#dialog-form'))),index=$('#dialog-form').dataset.ruleIndex,old=index==='new'?null:S.ir.objects[+index],c=chain(),obj=buildRule(values,c,S.ir.objects,old),next=clone(S.ir);
     const pos=index==='new'?next.objects.length:+index;if(index==='new')next.objects.push(obj);else next.objects[pos]=obj;
+    const previous=ruleItems(c).filter(item=>item.i<pos).map(item=>item.o);
+    $('#rule-summary').textContent=ruleSummary(values);
+    $('#rule-advice').textContent=ruleAdvice(values,obj,previous,c.hook).join(' ');
     const result=await api('/generate',next);const prefix=`add rule ${c.family} ${JSON.stringify(c.table)} ${JSON.stringify(c.name)} `;
     const ordinal=next.objects.slice(0,pos).filter(o=>o.kind==='rule'&&o.family===c.family&&o.table===c.table&&o.chain===c.name).length;
     if(epoch===modalEpoch&&version===previewVersion&&node.isConnected)node.textContent=result.source.split('\n').filter(l=>l.startsWith(prefix))[ordinal]?.slice(prefix.length)||'Aperçu disponible après vérification.';
@@ -260,10 +457,50 @@ async function previewTemplate(){
   }
 }
 
+function isolationBlocked(message){
+  return /unshare:.*(?:uid_map|gid_map|operation not permitted|opération non permise|permission denied|permission non accordée)/i.test(message);
+}
+
+async function offerOfflineCheck(revision,diagnostic){
+  const explanation='Le système bloque la création du réseau isolé. nftables n’a pas pu vérifier les règles.';
+  notice(explanation+' La simulation reste disponible.');
+  if(S.health?.live!==false || S.ir.raw_nft!=null) return;
+  const script=await source();
+  if(revision!==S.revision || !script.trim() || $('#dialog').open) return;
+  const command='sudo unshare --net nft -c -f ./brouillon-non-verifie.nft && echo "Vérification réussie"';
+  showDialog('Vérification isolée indisponible',`
+    <p>${esc(explanation)} AppArmor peut être en cause.</p>
+    <details><summary>Diagnostic système</summary><pre class="form-preview">${esc(diagnostic)}</pre></details>
+    <p>Pour vérifier ce brouillon séparément, téléchargez le fichier, relisez-le et ouvrez un terminal dans son dossier. Vérifiez le nom du fichier, surtout si le navigateur ajoute un numéro.</p>
+    <details><summary>Relire le brouillon non vérifié</summary><pre class="form-preview">${esc(script)}</pre></details>
+    <p>Exécutez cette commande uniquement sur votre propre configuration de confiance.</p>
+    <pre class="form-preview">${esc(command)}</pre>
+    <p>Le contrôle se fait dans un réseau temporaire, sans appliquer les règles. Son résultat reste dans le terminal. Le bouton Appliquer reste désactivé.</p>`,
+    'Télécharger le brouillon non vérifié',()=>{
+      if(revision!==S.revision) throw Error('Brouillon modifié. Relancez la vérification.');
+      const link=document.createElement('a');
+      const url=URL.createObjectURL(new Blob([script],{type:'text/plain;charset=utf-8'}));
+      link.href=url;
+      link.download='brouillon-non-verifie.nft';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),30000);
+      return false;
+    },'MODE FICHIER');
+}
 async function validate(){
   S.busy=true;updateChrome();$('#notice').hidden=true;const rev=S.revision;
   try{const result=await api('/validate',payload());if(rev===S.revision){S.validRevision=rev;S.source=result.source;toast('Configuration valide. Vous pouvez maintenant l’appliquer temporairement.');}}
-  catch(error){S.validRevision=-1;notice(friendly(error));}
+  catch(error){
+    if(rev!==S.revision) return;
+    S.validRevision=-1;
+    const message=friendly(error);
+    if(isolationBlocked(message)){
+      try{await offerOfflineCheck(rev,message.split('unshare:').pop());}
+      catch(problem){notice(friendly(problem));}
+    }else notice(message);
+  }
   finally{S.busy=false;updateChrome();}
 }
 async function applyDialog(){
@@ -330,7 +567,14 @@ document.addEventListener('click',async event=>{
     if(S.busy)return;
     const pending=S.tx&&activeStatuses.has(S.tx.status);
     if(pending&&!['confirm','rollback','refresh-history','inspect-snapshot','export','copy-code'].includes(action))throw Error('Confirmez ou restaurez la transaction en cours avant de modifier le brouillon.');
-    if(action==='add-table'||action==='edit-table')tableDialog(action==='edit-table');
+    if(action==='mode-0'||action==='mode-1'){
+      beginner=action==='mode-0';
+      try{localStorage.setItem('nft-gui-mode',beginner?'beginner':'expert');}catch{}
+      render();
+    }
+    else if(action==='simulate')packetDialog();
+    else if(action==='add-rule'&&beginner)guidedRule();
+    else if(action==='add-table'||action==='edit-table')tableDialog(action==='edit-table');
     else if(action==='add-chain'||action==='edit-chain')chainDialog(action==='edit-chain');
     else if(action==='add-rule'||action==='edit-rule')ruleDialog(index);
     else if(action==='add-object'||action==='edit-object')objectDialog(index);
@@ -365,7 +609,20 @@ document.addEventListener('input',event=>{
     if(Date.now()-codeHistoryTime>1500){pushUndo();codeHistoryTime=Date.now();}
     S.ir={objects:[],raw_nft:event.target.value};S.source=event.target.value;S.revision++;S.validRevision=-1;S.dirty=true;saveDraft();updateChrome();
   }
-  if(event.target.closest('#dialog-form')&&$('#rule-preview')){clearTimeout(previewTimer);previewTimer=setTimeout(previewRule,250);}
+  if(event.target.closest('#dialog-form')&&$('#rule-preview')){
+    const fields=$('#dialog-form').elements;
+    const {name,value}=event.target;
+    if(name==='service' && value!==''){
+      const [,protocol,port]=services[value];
+      fields.protocol.value=protocol;
+      fields.dport.value=port;
+    }else if(name==='protocol'||name==='dport'){
+      fields.service.value='';
+    }
+    previewVersion++;
+    clearTimeout(previewTimer);
+    previewTimer=setTimeout(previewRule,250);
+  }
 });
 $('#import-file').addEventListener('change',event=>importFile(event.target.files[0]).catch(e=>notice(friendly(e))));
 $('#logout').addEventListener('click',()=>{S.token='';S.connected=false;S.ir={objects:[],raw_nft:null};S.source='';S.tx=null;renderTransaction();render();loginDialog();});
