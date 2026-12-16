@@ -123,6 +123,13 @@ mode fichier. Si les espaces de noms utilisateur sont désactivés, la validatio
 échoue explicitement et le fichier reste inchangé. Il n'existe pas de validation
 fictive activée automatiquement quand `nft` ou les permissions manquent.
 
+En mode fichier, si `unshare` signale un refus de permission pendant la
+vérification d’un brouillon visuel, la fenêtre propose une copie non vérifiée.
+Relisez votre propre fichier de confiance. Depuis le dossier de téléchargement,
+adaptez le nom si nécessaire et lancez `sudo unshare --net nft -c -f ./brouillon-non-verifie.nft`.
+Ce contrôle externe ne valide pas le brouillon dans l’application et ne débloque
+pas l’application des règles. Ne lancez pas le serveur web avec sudo.
+
 ## Configuration
 
 | Variable | Défaut | Usage |
