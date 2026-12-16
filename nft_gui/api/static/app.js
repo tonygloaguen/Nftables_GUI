@@ -457,10 +457,50 @@ async function previewTemplate(){
   }
 }
 
+function isolationBlocked(message){
+  return /unshare:.*(?:uid_map|gid_map|operation not permitted|opération non permise|permission denied|permission non accordée)/i.test(message);
+}
+
+async function offerOfflineCheck(revision,diagnostic){
+  const explanation='Le système bloque la création du réseau isolé. nftables n’a pas pu vérifier les règles.';
+  notice(explanation+' La simulation reste disponible.');
+  if(S.health?.live!==false || S.ir.raw_nft!=null) return;
+  const script=await source();
+  if(revision!==S.revision || !script.trim() || $('#dialog').open) return;
+  const command='sudo unshare --net nft -c -f ./brouillon-non-verifie.nft && echo "Vérification réussie"';
+  showDialog('Vérification isolée indisponible',`
+    <p>${esc(explanation)} AppArmor peut être en cause.</p>
+    <details><summary>Diagnostic système</summary><pre class="form-preview">${esc(diagnostic)}</pre></details>
+    <p>Pour vérifier ce brouillon séparément, téléchargez le fichier, relisez-le et ouvrez un terminal dans son dossier. Vérifiez le nom du fichier, surtout si le navigateur ajoute un numéro.</p>
+    <details><summary>Relire le brouillon non vérifié</summary><pre class="form-preview">${esc(script)}</pre></details>
+    <p>Exécutez cette commande uniquement sur votre propre configuration de confiance.</p>
+    <pre class="form-preview">${esc(command)}</pre>
+    <p>Le contrôle se fait dans un réseau temporaire, sans appliquer les règles. Son résultat reste dans le terminal. Le bouton Appliquer reste désactivé.</p>`,
+    'Télécharger le brouillon non vérifié',()=>{
+      if(revision!==S.revision) throw Error('Brouillon modifié. Relancez la vérification.');
+      const link=document.createElement('a');
+      const url=URL.createObjectURL(new Blob([script],{type:'text/plain;charset=utf-8'}));
+      link.href=url;
+      link.download='brouillon-non-verifie.nft';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),30000);
+      return false;
+    },'MODE FICHIER');
+}
 async function validate(){
   S.busy=true;updateChrome();$('#notice').hidden=true;const rev=S.revision;
   try{const result=await api('/validate',payload());if(rev===S.revision){S.validRevision=rev;S.source=result.source;toast('Configuration valide. Vous pouvez maintenant l’appliquer temporairement.');}}
-  catch(error){S.validRevision=-1;notice(friendly(error));}
+  catch(error){
+    if(rev!==S.revision) return;
+    S.validRevision=-1;
+    const message=friendly(error);
+    if(isolationBlocked(message)){
+      try{await offerOfflineCheck(rev,message.split('unshare:').pop());}
+      catch(problem){notice(friendly(problem));}
+    }else notice(message);
+  }
   finally{S.busy=false;updateChrome();}
 }
 async function applyDialog(){
