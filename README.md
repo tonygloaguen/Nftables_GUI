@@ -6,7 +6,30 @@ défaut ; il stocke les règles dans un fichier privé et vérifie leur syntaxe 
 **127.0.0.1:8420**. L'interface graphique est servie directement par FastAPI,
 sans compilation JavaScript, CDN ni serveur frontend supplémentaire.
 
+## Documentation
+
+| Objectif | Ressource |
+| --- | --- |
+| Créer une règle et comprendre les avertissements | [Guide utilisateur](docs/guide-utilisateur.md) |
+| Tester une exception HTTPS et l’ordre des règles | [Six exercices de simulation](docs/guide-utilisateur.md#3-atelier-de-simulation-https) |
+| Comprendre les composants et le retour arrière | [Schémas d’architecture](docs/architecture.md) |
+| Diagnostiquer un refus AppArmor ou une erreur de lancement | [Dépannage Ubuntu](docs/depannage-ubuntu.md) |
+| Suivre les évolutions du logiciel | [Historique des versions](CHANGELOG.md) |
+
 ## Lancement rapide
+
+Pour une première installation, utilisez un nouveau dossier et vérifiez les [prérequis](#installation-et-démarrage).
+
+```bash
+git clone --branch main https://github.com/tonygloaguen/Nftables_GUI.git Nftables_GUI_main
+cd Nftables_GUI_main
+bash lancer.sh
+```
+
+Pour mettre à jour un clone existant, arrêtez le serveur avec Ctrl+C,
+vérifiez les modifications locales avec `git status`, puis utilisez
+`git switch main`, `git pull --ff-only` et `bash lancer.sh`. Une archive ZIP
+ne contient pas l’historique Git.
 
 Depuis une copie du dépôt :
 
@@ -335,21 +358,16 @@ et vérifient aussi le cas où le processus applicatif se termine brutalement.
 Les tests d'intégration sont explicites et n'appliquent aucune règle au réseau
 hôte.
 
-Validation effectuée le 27 novembre 2026 : **137 tests Python passés**, **25 tests
-des fonctions JavaScript passés**, contrôle mypy strict et ruff réussis. Les tests
-couvrent notamment la session protégée, les ressources de l'interface, le cycle
-édition → vérification → application → confirmation → relecture visuelle,
-ainsi que la restauration d'une sauvegarde et son annulation.
+### Derniers contrôles documentés
 
-Dans l'environnement d'exécution de l'agent, les tests TestClient ont utilisé
-une boucle asyncio avec réveil périodique pour compenser les notifications
-interthreads bloquées par le sandbox. Cette adaptation concerne uniquement le
-lancement des tests ; elle n'est pas intégrée à l'application. Les tests
-JavaScript ont été exécutés avec GJS, également compatible avec leur module.
+Le 16 décembre 2026, `npm run check` et les **39 tests JavaScript** de
+`npm test` ont réussi. Les six scénarios du guide ont aussi été exécutés
+avec la fonction de simulation. Les essais Chromium de l’assistant, de la
+lecture animée et du diagnostic de permissions utilisaient une API simulée.
 
-Le test d'intégration nft réel reste non exécuté : `unshare` est refusé dans cet
-environnement. L'ouverture automatisée du navigateur a aussi été refusée ; le
-rendu visuel et les clics en navigateur ne sont donc pas déclarés vérifiés.
+Le bilan du 27 novembre 2026 faisait état de 137 tests Python réussis et de
+contrôles mypy et Ruff réussis. Ces contrôles Python et l’intégration réelle
+avec nftables n’ont pas été relancés lors de cette mise à jour documentaire.
 
 ## Organisation
 
